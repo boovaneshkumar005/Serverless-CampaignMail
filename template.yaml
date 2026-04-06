@@ -1,0 +1,139 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+
+Description: >
+  Campaign Mailer — Serverless internal employee email campaign system.
+  Built with Go + AWS Lambda + MongoDB + SendGrid.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [local, dev, prod]
+    Description: Deployment environment
+
+Conditions:
+  IsLocal: !Equals [!Ref Environment, local]
+  IsDev:   !Equals [!Ref Environment, dev]
+  IsProd:  !Equals [!Ref Environment, prod]
+  IsSandbox: !Or [!Condition IsLocal, !Condition IsDev]
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 128
+    Runtime: provided.al2
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        ENVIRONMENT:       !Ref Environment
+        MONGO_DB:          company
+        SENDGRID_SANDBOX:  !If [IsSandbox, "true", "false"]
+        SENDGRID_FROM_EMAIL: hr@yourcompany.com
+
+Resources:
+
+  # ── SQS Queue for Email Jobs ──────────────────────────────────────────────
+  EmailJobsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: email-jobs
+      VisibilityTimeout: 300  # 5 minutes - enough time for Lambda to process
+
+  # ── Lambda Function (Orchestrator) ────────────────────────────────────────
+  CampaignFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campaign-mailer-${Environment}"
+      CodeUri: ./
+      Handler: bootstrap
+      Description: Orchestrates email campaigns by queuing individual jobs
+
+      Environment:
+        Variables:
+          # In production these come from SSM Parameter Store (encrypted)
+          # Locally SAM reads from env.json
+          MONGO_URI:
+            !If
+              - IsProd
+              - !Sub "{{resolve:ssm:/campaign/prod/mongo_uri}}"
+              - !Sub "{{resolve:ssm:/campaign/dev/mongo_uri}}"
+          SENDGRID_API_KEY:
+            !If
+              - IsProd
+              - !Sub "{{resolve:ssm:/campaign/prod/sendgrid_key}}"
+              - !Sub "{{resolve:ssm:/campaign/dev/sendgrid_key}}"
+
+      Events:
+        SendCampaign:
+          Type: Api
+          Properties:
+            Path: /campaign
+            Method: POST
+
+        HealthCheck:
+          Type: Api
+          Properties:
+            Path: /health
+            Method: GET
+
+      # Lambda needs permission to read SSM parameters and send SQS messages
+      Policies:
+        - SSMParameterReadPolicy:
+            ParameterName: !Sub "campaign/${Environment}/*"
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt EmailJobsQueue.QueueName
+
+  # ── Worker Lambda Function ────────────────────────────────────────────────
+  EmailWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "email-worker-${Environment}"
+      CodeUri: ./cmd/worker
+      Handler: bootstrap
+      Description: Processes individual email jobs from SQS queue
+
+      Environment:
+        Variables:
+          MONGO_URI:
+            !If
+              - IsProd
+              - !Sub "{{resolve:ssm:/campaign/prod/mongo_uri}}"
+              - !Sub "{{resolve:ssm:/campaign/dev/mongo_uri}}"
+          SENDGRID_API_KEY:
+            !If
+              - IsProd
+              - !Sub "{{resolve:ssm:/campaign/prod/sendgrid_key}}"
+              - !Sub "{{resolve:ssm:/campaign/dev/sendgrid_key}}"
+          ENVIRONMENT: !Ref Environment
+          MONGO_DB: company
+          SENDGRID_SANDBOX: !If [IsSandbox, "true", "false"]
+          SENDGRID_FROM_EMAIL: hr@yourcompany.com
+
+      Events:
+        SQSEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt EmailJobsQueue.Arn
+            BatchSize: 10  # Process up to 10 messages at once
+
+      # Worker needs permission to read SSM parameters and receive SQS messages
+      Policies:
+        - SSMParameterReadPolicy:
+            ParameterName: !Sub "campaign/${Environment}/*"
+        - SQSPollerPolicy:
+            QueueName: !GetAtt EmailJobsQueue.QueueName
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod"
+
+  FunctionName:
+    Description: Lambda function name
+    Value: !Ref CampaignFunction
+
+  FunctionArn:
+    Description: Lambda function ARN
+    Value: !GetAtt CampaignFunction.Arn

@@ -1,0 +1,50 @@
+version: "3.8"
+
+networks:
+  campaign-net:
+    name: campaign-net   # Named network — SAM and LocalStack Lambda containers join this
+
+services:
+
+  # ── LocalStack — full AWS environment on your laptop ──────────────────────
+  # localstack:
+  #   image: localstack/localstack:3.0
+  #   container_name: campaign_localstack
+  #   ports:
+  #     - "4566:4566"          # Single endpoint for ALL AWS services
+  #   environment:
+  #     - SERVICES=lambda,apigateway,ssm,s3,sqs,iam,logs
+  #     - DEBUG=1
+  #     - LAMBDA_EXECUTOR=docker
+  #     - DOCKER_HOST=unix:///var/run/docker.sock
+  #     - AWS_DEFAULT_REGION=ap-south-1
+  #     - LOCALSTACK_HOST=localstack
+  #   volumes:
+  #     - "./scripts/localstack-init.sh:/etc/localstack/init/ready.d/init.sh"
+  #     - "/var/run/docker.sock:/var/run/docker.sock"
+  #     - localstack_data:/var/lib/localstack
+  #   networks:
+  #     - campaign-net
+  #   healthcheck:
+  #     test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 10
+
+  # ── MongoDB ───────────────────────────────────────────────────────────────
+  mongo:
+    image: mongo:7
+    container_name: campaign_mongo
+    ports:
+      - "27017:27017"        # Also accessible from your host for Compass / Robo3T
+    environment:
+      MONGO_INITDB_DATABASE: company
+    volumes:
+      - mongo_data:/data/db
+      - ./scripts/seed.js:/docker-entrypoint-initdb.d/seed.js
+    networks:
+      - campaign-net
+
+volumes:
+  # localstack_data:
+  mongo_data:

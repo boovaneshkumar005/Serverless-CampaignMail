@@ -1,0 +1,8 @@
+{
+  "httpMethod": "POST",
+  "path": "/campaign",
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": "{\"template_name\":\"merry_christmas\",\"department\":\"Engineering\"}"
+}
